@@ -23,6 +23,8 @@ function fixture(t, initial = {}) {
   const state = new Map(Object.entries(initial.state || {})), commands = new Map(), logs = [], notices = [], watchers = [], preferenceListeners = [];
   const updates = [], bridges = [];
   let disposed = 0, installed = 0, managerOptions, hostOptions, hostRefreshes = 0;
+  let nativeLsAvailable = initial.nativeLsAvailable !== false;
+  let lsInjectionError = initial.lsInjectionError;
   const settings = {
     inspect: key => ({ globalValue: globals[key] }),
     get: () => { throw new Error('Merged workspace settings must not be copied into global settings'); },
@@ -53,6 +55,7 @@ function fixture(t, initial = {}) {
       const child = new EventEmitter(); child.unref = () => {};
       return child;
     } },
+    'node:module': { createRequire: () => () => ({ windsurfLanguageServer: nativeLsAvailable ? { setPort() {} } : undefined }) },
     './config.cjs': {
       readConfig: file => JSON.parse(fs.readFileSync(file, 'utf8')),
       writeConfig: (file, value) => fs.writeFileSync(file, JSON.stringify(value)),
@@ -68,7 +71,9 @@ function fixture(t, initial = {}) {
     './runtime/backend.cjs': { runtimeIdentity: () => identity, controlFile: actualBackend.controlFile, PORT: 39842, MANAGEMENT_PROTOCOL: 1 },
     './runtime/bridge.cjs': { createLsBridge: async (_port, options) => { bridges.push(options); return { port: 4567, close() {} }; } },
     './runtime/ls-injection.cjs': { installLsInjection: async options => {
-      installed++; await options.createBridge(1234);
+      installed++;
+      if (lsInjectionError) throw new Error(lsInjectionError);
+      await options.createBridge(1234);
       if (injectionGate) { const gate = injectionGate; injectionGate = null; await gate; }
       return { status: { state: 'ready' }, dispose: async () => { disposed++; } };
     } },
@@ -90,6 +95,7 @@ function fixture(t, initial = {}) {
     preferenceListeners, managerOptions: () => managerOptions, spawns,
     setFetch: impl => { fetchImpl = impl; },
     setNativeRead: impl => { nativeRead = impl; },
+    setLsInjectionError: message => { lsInjectionError = message; },
     gateInjection: () => { let release; injectionGate = new Promise(resolve => { release = resolve; }); return release; },
     firePreference: (key = 'devin.acp.agentPreferences') => Promise.all(preferenceListeners.map(fn => fn({ affectsConfiguration: name => name === key }))),
     settle: async (ticks = 20) => { for (let index = 0; index < ticks; index++) await next(); },
@@ -108,6 +114,24 @@ test('activation and home edits refresh the host catalog, and disabled/unloaded 
   assert.equal(f.host().refreshes, 3);
   await f.deactivate();
   assert.equal(f.host().options.isEnabled(), false);
+});
+test('missing LS API degrades activation without an error popup and keeps ACP backend features active', async t => {
+  const f = fixture(t, { nativeLsAvailable: false, lsInjectionError: 'Native language-server injection API is unavailable' });
+  await f.activate(f.context);
+  assert.deepEqual(f.notices.filter(message => message.startsWith('Fusion BYOK：操作失败')), []);
+  assert.ok(f.logs.some(line => line.includes('ls-injection-unavailable')));
+  assert.equal(f.host().refreshes, 1);
+  assert.equal(f.managerOptions().nativePicker.snapshot().status, 'unsupported');
+  assert.equal(f.managerOptions().nativePicker.snapshot().pinned.length, 0);
+  assert.equal(f.counts().installed, 1);
+  await f.deactivate();
+  assert.equal(f.counts().disposed, 0);
+});
+test('unexpected LS injection errors still fail activation visibly', async t => {
+  const f = fixture(t, { lsInjectionError: 'unexpected bridge failure' });
+  await f.activate(f.context);
+  assert.ok(f.notices.includes('Fusion BYOK：操作失败，请检查接口配置和连接状态。'));
+  assert.equal(f.host().refreshes, 0);
 });
 test('normal window unload restores its LS hook without reverting shared CLI environment', async t => {
   const f = fixture(t); await f.activate(f.context);

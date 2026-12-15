@@ -776,7 +776,7 @@ function panelClient(modelSupportsImages, vscode) {
     const move = (index, delta) => { const next = [...uids]; const [item] = next.splice(index, 1); next.splice(index + delta, 0, item); return save(next); };
     container.append(element('p', { class: 'hint mb', text: '第一页由首页 Fusion、Pinned（置顶）、Recently Used（最近使用）和首页其他模型组成。每个模型只列一次，思考档位在原生模型菜单内切换。灰色项也能移除、排序；账号权限保持原样。' }),
       element('div', { class: 'toolbar' }, button('同步当前第一页', () => run(() => request('refreshPicker'), '正在读取 Devin 当前列表…', '已同步当前列表。')),
-        element('span', { class: 'hint', text: connected ? '已连接原生列表 · 自动同步' : picker.status === 'unavailable' ? '原生列表暂不可用，请同步重试' : '正在连接原生列表；首次升级请重新加载一次窗口' })),
+        element('span', { class: 'hint', text: connected ? '已连接原生列表 · 自动同步' : picker.status === 'unsupported' ? '当前 Devin Desktop 已移除原生列表接口；Fusion BYOK 模型与首页自选仍可用' : picker.status === 'unavailable' ? '原生列表暂不可用，请同步重试' : '正在连接原生列表；首次升级请重新加载一次窗口' })),
       element('h3', { text: customized ? '首页自选模型' : '首页自选模型（默认）' }));
     if (chosen.length) {
       const list = element('div', { class: 'model-list mb', 'aria-label': '首页模型' });

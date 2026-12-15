@@ -23,6 +23,7 @@ let cancelAutoContinueSession;
 let stopGoalContinue;
 let goalController;
 let connection;
+let nativePicker;
 let runtimeWaitAbort;
 let activationGeneration = 0;
 let reconcileHalted = true;
@@ -144,7 +145,7 @@ async function activate(context) {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!fs.existsSync(configFile)) writeConfig(configFile, importLegacy());
   const config = () => readConfig(configFile);
-  let management, manager, nativePicker;
+  let management, manager;
   let autoContinue, goalContinue;
   const nativeMain = (() => {
     try {
@@ -155,10 +156,16 @@ async function activate(context) {
   })();
   if (nativeMain) {
     try {
-      nativePicker = require('./runtime/native-picker.cjs').installNativePicker({ nativeMainPath: nativeMain,
-        isEnabled: () => !activationDisposed && config().enabled !== false,
-        onChange: () => { try { void management?.publishPicker()?.catch(() => {}); } catch {} } });
-      context.subscriptions.push(nativePicker);
+      const nativeApi = require('node:module').createRequire(nativeMain)('vscode').windsurfLanguageServer;
+      if (typeof nativeApi?.setPort === 'function') {
+        nativePicker = require('./runtime/native-picker.cjs').installNativePicker({ nativeMainPath: nativeMain,
+          isEnabled: () => !activationDisposed && config().enabled !== false,
+          onChange: () => { try { void management?.publishPicker()?.catch(() => {}); } catch {} } });
+        context.subscriptions.push(nativePicker);
+      } else {
+        nativePicker = { snapshot: () => ({ status: 'unsupported', pinned: [], recent: [], revision: '', needsReload: false }), refresh: async function () { return this.snapshot(); }, dispose() {} };
+        log('native-picker-unavailable');
+      }
     } catch { log('native-picker-unavailable'); }
   }
   try {
@@ -355,8 +362,15 @@ async function activate(context) {
         } });
       } catch { return null; }
     };
-    const injected = await installLsInjection({ nativeMainPath: path.resolve(native.extensionPath, native.packageJSON.main),
-      createBridge: port => createLsBridge(port, { getCatalog: catalog, log, onNativeModels: observeNativeModels, observeChat }), log });
+    let injected;
+    try {
+      injected = await installLsInjection({ nativeMainPath: path.resolve(native.extensionPath, native.packageJSON.main),
+        createBridge: port => createLsBridge(port, { getCatalog: catalog, log, onNativeModels: observeNativeModels, observeChat }), log });
+    } catch (error) {
+      if (error?.message !== 'Native language-server injection API is unavailable') throw error;
+      log('ls-injection-unavailable');
+      injected = { status: { state: 'unsupported' }, dispose: async () => {} };
+    }
     if (generation !== activationGeneration || config().enabled === false || activationDisposed) {
       try { await injected.dispose(); } catch {}
       return;
