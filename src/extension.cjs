@@ -23,6 +23,7 @@ let cancelAutoContinueSession;
 let stopGoalContinue;
 let goalController;
 let connection;
+let acpConnection;
 let nativePicker;
 let runtimeWaitAbort;
 let activationGeneration = 0;
@@ -362,20 +363,35 @@ async function activate(context) {
         } });
       } catch { return null; }
     };
+    let acpInjected;
+    try {
+      acpInjected = await require('./runtime/acp-injection.cjs').installAcpInjection({
+        nativeMainPath: path.resolve(native.extensionPath, native.packageJSON.main),
+        apiServerUrl: 'http://127.0.0.1:' + PORT, log });
+    } catch (error) {
+      if (error?.message !== 'Native ACP registration API is unavailable') throw error;
+      log('acp-injection-unavailable');
+      acpInjected = { status: { state: 'unsupported' }, dispose() {} };
+    }
     let injected;
     try {
       injected = await installLsInjection({ nativeMainPath: path.resolve(native.extensionPath, native.packageJSON.main),
         createBridge: port => createLsBridge(port, { getCatalog: catalog, log, onNativeModels: observeNativeModels, observeChat }), log });
     } catch (error) {
-      if (error?.message !== 'Native language-server injection API is unavailable') throw error;
+      if (error?.message !== 'Native language-server injection API is unavailable') {
+        try { acpInjected.dispose(); } catch {}
+        throw error;
+      }
       log('ls-injection-unavailable');
       injected = { status: { state: 'unsupported' }, dispose: async () => {} };
     }
     if (generation !== activationGeneration || config().enabled === false || activationDisposed) {
       try { await injected.dispose(); } catch {}
+      try { acpInjected.dispose(); } catch {}
       return;
     }
     connection = injected;
+    acpConnection = acpInjected;
     startNativeSync();
     void hostCatalog?.refresh();
     log('activated', { nativeVersion: native.packageJSON.version, storage: root });
@@ -594,6 +610,7 @@ async function teardown() {
   try { goalController?.suspend({ reason: 'disabled' }); } catch {}
   resetAutoContinue?.(); stopNativeSync?.(); stopNativeSync = undefined; activationGeneration++; runtimeWaitAbort?.abort(); reconcileHalted = true;
   if (connection) { const current = connection; connection = undefined; await current.dispose(); }
+  if (acpConnection) { const current = acpConnection; acpConnection = undefined; current.dispose(); }
 }
 async function deactivate() {
   activationDisposed = true;

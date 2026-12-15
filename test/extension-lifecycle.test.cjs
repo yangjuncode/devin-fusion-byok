@@ -22,8 +22,10 @@ function fixture(t, initial = {}) {
   const globals = { agentEnv: { 'devin-cli': { KEEP: 'user-value' } }, agentPreferences: { 'devin-cli': { model: 'native-max', effort: 'high' } }, ...initial.globals };
   const state = new Map(Object.entries(initial.state || {})), commands = new Map(), logs = [], notices = [], watchers = [], preferenceListeners = [];
   const updates = [], bridges = [];
-  let disposed = 0, installed = 0, managerOptions, hostOptions, hostRefreshes = 0;
+  let disposed = 0, installed = 0, acpInstalled = 0, acpDisposed = 0, acpOptions, managerOptions, hostOptions, hostRefreshes = 0;
   let nativeLsAvailable = initial.nativeLsAvailable !== false;
+  let nativeAcpAvailable = initial.nativeAcpAvailable !== false;
+  let acpInjectionError = initial.acpInjectionError;
   let lsInjectionError = initial.lsInjectionError;
   const settings = {
     inspect: key => ({ globalValue: globals[key] }),
@@ -55,7 +57,13 @@ function fixture(t, initial = {}) {
       const child = new EventEmitter(); child.unref = () => {};
       return child;
     } },
-    'node:module': { createRequire: () => () => ({ windsurfLanguageServer: nativeLsAvailable ? { setPort() {} } : undefined }) },
+    'node:module': { createRequire: () => () => ({ windsurfLanguageServer: nativeLsAvailable ? { setPort() {} } : undefined,
+      windsurfAcp: nativeAcpAvailable ? { registerConnection() {} } : undefined }) },
+    './runtime/acp-injection.cjs': { installAcpInjection: async options => {
+      acpInstalled++; acpOptions = options;
+      if (acpInjectionError) throw new Error(acpInjectionError);
+      return { status: { state: 'waiting', connections: 0 }, dispose() { acpDisposed++; } };
+    } },
     './config.cjs': {
       readConfig: file => JSON.parse(fs.readFileSync(file, 'utf8')),
       writeConfig: (file, value) => fs.writeFileSync(file, JSON.stringify(value)),
@@ -99,7 +107,7 @@ function fixture(t, initial = {}) {
     gateInjection: () => { let release; injectionGate = new Promise(resolve => { release = resolve; }); return release; },
     firePreference: (key = 'devin.acp.agentPreferences') => Promise.all(preferenceListeners.map(fn => fn({ affectsConfiguration: name => name === key }))),
     settle: async (ticks = 20) => { for (let index = 0; index < ticks; index++) await next(); },
-    counts: () => ({ installed, disposed }), host: () => ({ options: hostOptions, refreshes: hostRefreshes }) };
+    counts: () => ({ installed, disposed, acpInstalled, acpDisposed }), acp: () => acpOptions, host: () => ({ options: hostOptions, refreshes: hostRefreshes }) };
 }
 test('activation and home edits refresh the host catalog, and disabled/unloaded hooks stop injecting', async t => {
   const f = fixture(t); await f.activate(f.context);
@@ -127,17 +135,32 @@ test('missing LS API degrades activation without an error popup and keeps ACP ba
   await f.deactivate();
   assert.equal(f.counts().disposed, 0);
 });
-test('unexpected LS injection errors still fail activation visibly', async t => {
+test('unexpected LS injection errors still fail activation visibly and release ACP hook', async t => {
   const f = fixture(t, { lsInjectionError: 'unexpected bridge failure' });
   await f.activate(f.context);
   assert.ok(f.notices.includes('Fusion BYOK：操作失败，请检查接口配置和连接状态。'));
   assert.equal(f.host().refreshes, 0);
+  assert.equal(f.counts().acpDisposed, 1);
 });
-test('normal window unload restores its LS hook without reverting shared CLI environment', async t => {
+test('unsupported ACP registration degrades but unexpected ACP installation errors remain visible', async t => {
+  const unsupported = fixture(t, { nativeAcpAvailable: false, acpInjectionError: 'Native ACP registration API is unavailable' });
+  await unsupported.activate(unsupported.context);
+  assert.ok(!unsupported.notices.some(message => message.startsWith('Fusion BYOK：操作失败')));
+  assert.ok(unsupported.logs.some(line => line.includes('acp-injection-unavailable')));
+  assert.equal(unsupported.counts().installed, 1);
+  await unsupported.deactivate();
+  const unexpected = fixture(t, { acpInjectionError: 'unexpected ACP failure' });
+  await unexpected.activate(unexpected.context);
+  assert.ok(unexpected.notices.includes('Fusion BYOK：操作失败，请检查接口配置和连接状态。'));
+  assert.equal(unexpected.counts().installed, 0);
+});
+test('ACP authentication targets the loopback backend and unload restores both hooks', async t => {
   const f = fixture(t); await f.activate(f.context);
-  assert.equal(f.counts().installed, 1);
+  assert.equal(f.acp().apiServerUrl, 'http://127.0.0.1:39842');
+  assert.equal(f.counts().acpInstalled, 1);
   await f.deactivate();
   assert.equal(f.counts().disposed, 1);
+  assert.equal(f.counts().acpDisposed, 1);
   assert.equal(f.globals.agentEnv['devin-cli'].WINDSURF_API_SERVER_URL, 'http://127.0.0.1:39842');
   assert.equal(f.globals.agentEnv['devin-cli'].KEEP, 'user-value');
   assert.ok(!f.logs.some(line => line.includes('error')));
@@ -148,6 +171,7 @@ test('explicit disable restores owned env and any own Fusion selection, preservi
   f.globals.agentPreferences['devin-cli'].model = 'fusion-dfbyok-native-sidekick';
   await f.commands.get('devinFusionByok.disable')();
   assert.equal(f.counts().disposed, 1);
+  assert.equal(f.counts().acpDisposed, 1);
   assert.ok(!Object.hasOwn(f.globals.agentEnv['devin-cli'], 'WINDSURF_API_SERVER_URL'));
   assert.equal(f.globals.agentEnv['devin-cli'].KEEP, 'user-value');
   assert.equal(f.globals.agentPreferences['devin-cli'].model, 'native-max');
