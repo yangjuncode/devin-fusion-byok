@@ -191,7 +191,7 @@ test('auto-byok routes a native uid matching an enabled provider model id', asyn
   assert.deepEqual(f.chats, []);
 
   f.config.autoByok = true;
-  f.config.providers[0].models.push({ id: 'gpt-5.6-sol', label: 'Sol' });
+  f.config.providers[0].models.push({ id: 'gpt-5.6-sol', label: 'Sol' }, { id: 'gpt-6.3-astra', label: 'Astra' });
   fs.writeFileSync(path.join(f.root, 'config.json'), JSON.stringify(f.config));
   response = await fetch(f.base + API + 'GetChatMessage', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   assert.equal(await response.text(), 'custom');
@@ -219,6 +219,13 @@ test('auto-byok routes a native uid matching an enabled provider model id', asyn
     assert.equal(f.chats.at(-1).effort, effort, uid);
   }
 
+  // 真实 Devin uid：gpt-6-3-astra-xhigh → gpt-6.3-astra + xhigh
+  response = await fetch(f.base + API + 'GetChatMessage', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ modelUid: 'gpt-6-3-astra-xhigh', messages: [] }) });
+  assert.equal(await response.text(), 'custom');
+  assert.equal(f.chats.at(-1).model, 'gpt-6.3-astra');
+  assert.equal(f.chats.at(-1).effort, 'xhigh');
+
   // 代号段不一致不命中（. 归一化不允许忽略 sol/luna 等差异）
   response = await fetch(f.base + API + 'GetChatMessage', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ modelUid: 'gpt-5-6-luna-high', messages: [] }) });
@@ -228,14 +235,14 @@ test('auto-byok routes a native uid matching an enabled provider model id', asyn
   response = await fetch(f.base + API + 'GetChatMessage', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ modelUid: 'no-such-model', messages: [] }) });
   assert.equal(await response.text(), 'official');
-  assert.equal(f.chats.length, 7);
+  assert.equal(f.chats.length, 8);
 
   // 模型停用后不再接管
   f.config.providers[0].models[0].enabled = false;
   fs.writeFileSync(path.join(f.root, 'config.json'), JSON.stringify(f.config));
   response = await fetch(f.base + API + 'GetChatMessage', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   assert.equal(await response.text(), 'official');
-  assert.equal(f.chats.length, 7);
+  assert.equal(f.chats.length, 8);
 });
 
 test('known custom model requests use their exact provider route', async t => {
